@@ -2893,7 +2893,7 @@ function renderDonutForType(type, canvasId) {
   // Ensure canvas is visible
   canvas.style.display = "block";
   canvas.style.width = "100%";
-  canvas.style.height = isMobile ? "300px" : "320px";
+  canvas.style.height = isMobile ? "350px" : "400px";
 
   if (donutCharts[type]) {
     const existingChart = donutCharts[type];
