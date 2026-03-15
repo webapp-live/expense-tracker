@@ -1461,21 +1461,7 @@ textarea:focus {
   border-color: rgba(148, 163, 184, 0.18);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
 }
-[data-theme="dark"] .tx:active {
-  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.5);
-}
 
-.tx:hover {
-  transform: translateY(-2px);
-}
-
-.tx:active {
-  transform: translateY(0);
-  box-shadow: 0 6px 18px rgba(2, 6, 23, 0.12);
-}
-[data-theme="dark"] .tx:active {
-  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.5);
-}
 .txActions {
   display: flex;
   align-items: center;
