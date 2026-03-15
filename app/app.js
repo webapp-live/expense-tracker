@@ -1276,76 +1276,25 @@ function renderPurchase() {
 
     row.appendChild(meta);
 
-    // Swipe-to-delete functionality (similar to transaction list)
-    let startX = 0;
-    let startY = 0;
-    let dx = 0;
-    let dy = 0;
-    let swiping = false;
-    let moved = false;
-
-    function resetTransform() {
-      row.style.transition = "transform 0.2s ease";
-      row.style.transform = "translateX(0)";
-      setTimeout(() => (row.style.transition = ""), 220);
-    }
-
-    row.addEventListener(
-      "touchstart",
-      (e) => {
-        if (!e.touches || e.touches.length === 0) return;
-        startX = e.touches[0].clientX;
-        startY = e.touches[0].clientY;
-        dx = 0;
-        dy = 0;
-        swiping = false;
-        moved = false;
-        row.style.transition = ""; // disable during drag
+    // Add swipe delete with visual feedback
+    const swipeHandlers = addSwipeDeleteWithFeedback(
+      row,
+      item,
+      "purchase",
+      (itemToDelete) => {
+        purchaseData = purchaseData.filter((x) => x.id !== itemToDelete.id);
+        savePurchase();
+        renderPurchase();
       },
-      { passive: true },
     );
-
-    row.addEventListener(
-      "touchmove",
-      (e) => {
-        if (!e.touches || e.touches.length === 0) return;
-        dx = e.touches[0].clientX - startX;
-        dy = e.touches[0].clientY - startY;
-
-        // Only consider it a swipe if horizontal movement is dominant
-        if (Math.abs(dx) > Math.abs(dy) && dx < -10) {
-          swiping = true;
-        }
-        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
-
-        if (swiping) {
-          e.preventDefault(); // Prevent scrolling when swiping
-          const limited = Math.max(dx, -120);
-          row.style.transform = `translateX(${limited}px)`;
-        }
-        // If not swiping (vertical scroll), allow default behavior
-      },
-      { passive: false },
-    );
-
-    row.addEventListener("touchend", () => {
-      if (swiping && dx <= -80) {
-        hapticFeedback("medium");
-        if (confirm("Delete this item?")) {
-          hapticFeedback("heavy");
-          purchaseData = purchaseData.filter((x) => x.id !== item.id);
-          savePurchase();
-          renderPurchase();
-          return; // element removed; do not animate back
-        }
-      }
-      resetTransform();
-    });
 
     // Click to edit (ignore if a swipe occurred)
     row.addEventListener("click", () => {
-      if (moved) return; // don't treat swipe as click
-      openPurchaseModal({ id: item.id, name: item.name });
+      if (swipeHandlers.getMoved()) return; // don't treat swipe as click
+      openPurchaseModal({
+        id: item.id,
+        name: item.name,
+      });
     });
 
     // Context menu fallback for desktop
@@ -1523,6 +1472,7 @@ const pwaInstallBtn = $("pwaInstallBtn");
 const pwaLaterBtn = $("pwaLaterBtn");
 const pwaCloseBtn = $("pwaCloseBtn");
 const pwaInstructions = $("pwaInstructions");
+const swipeHelper = $("swipeHelper");
 // Import/Export controls (hidden file input kept)
 const importFileInput = $("importFile");
 // Options menu controls
@@ -3079,6 +3029,22 @@ function createTransactionRow(t) {
   el.appendChild(meta);
   el.appendChild(amt);
 
+  // Add swipe delete indicators
+  const deleteHint = document.createElement("div");
+  deleteHint.className = "swipe-hint";
+  deleteHint.innerHTML = `
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14zM10 11v6M14 11v6"/>
+    </svg>
+    <span>Delete</span>
+  `;
+  el.appendChild(deleteHint);
+
+  const deleteBg = document.createElement("div");
+  deleteBg.className = "swipe-delete-bg";
+  deleteBg.innerHTML = "Delete";
+  el.appendChild(deleteBg);
+
   let startX = 0;
   let startY = 0;
   let dx = 0;
@@ -3089,6 +3055,8 @@ function createTransactionRow(t) {
   function resetTransform() {
     el.style.transition = "transform 0.2s ease";
     el.style.transform = "translateX(0)";
+    deleteHint.classList.remove("show");
+    deleteBg.classList.remove("show");
     setTimeout(() => (el.style.transition = ""), 220);
   }
 
@@ -3123,12 +3091,25 @@ function createTransactionRow(t) {
         e.preventDefault();
         const limited = Math.max(dx, -120);
         el.style.transform = `translateX(${limited}px)`;
+
+        // Show delete hint and background when swiping
+        if (dx < -30) {
+          deleteHint.classList.add("show");
+          deleteBg.classList.add("show");
+        } else {
+          deleteHint.classList.remove("show");
+          deleteBg.classList.remove("show");
+        }
       }
     },
     { passive: false },
   );
 
   el.addEventListener("touchend", () => {
+    // Hide visual feedback
+    deleteHint.classList.remove("show");
+    deleteBg.classList.remove("show");
+
     if (swiping && dx <= -80) {
       hapticFeedback("medium");
       if (confirm("Delete this transaction?")) {
@@ -4814,7 +4795,185 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Initial expiry render if tab is visible (unlikely on load, but safe)
   renderExpiry();
+
+  // Swipe helper functionality
+  const SWIPE_HELPER_SHOWN_KEY = "swipe_helper_shown";
+
+  function showSwipeHelper() {
+    if (!swipeHelper) return;
+
+    // Check if user has already seen the helper
+    if (localStorage.getItem(SWIPE_HELPER_SHOWN_KEY) === "true") return;
+
+    // Show helper after 2 seconds if user has any items
+    setTimeout(() => {
+      const hasItems =
+        (data && data.length > 0) ||
+        (expiryData && expiryData.length > 0) ||
+        (purchaseData && purchaseData.length > 0);
+
+      if (hasItems) {
+        swipeHelper.classList.add("show");
+
+        // Hide after 4 seconds and mark as shown
+        setTimeout(() => {
+          swipeHelper.classList.remove("show");
+          localStorage.setItem(SWIPE_HELPER_SHOWN_KEY, "true");
+        }, 4000);
+      }
+    }, 2000);
+  }
+
+  // Show swipe helper when user has any items
+  const hasInitialItems =
+    (data && data.length > 0) ||
+    (expiryData && expiryData.length > 0) ||
+    (purchaseData && purchaseData.length > 0);
+
+  if (hasInitialItems) {
+    showSwipeHelper();
+  } else {
+    // Watch for first item addition across all types
+    const originalSave = save;
+    const originalSaveExpiry = saveExpiry;
+    const originalSavePurchase = savePurchase;
+
+    let helperShown = false;
+
+    const checkAndShowHelper = () => {
+      if (
+        !helperShown &&
+        (data.length > 0 || expiryData.length > 0 || purchaseData.length > 0)
+      ) {
+        helperShown = true;
+        showSwipeHelper();
+      }
+    };
+
+    save = function () {
+      originalSave.call(this);
+      checkAndShowHelper();
+    };
+
+    saveExpiry = function () {
+      originalSaveExpiry.call(this);
+      checkAndShowHelper();
+    };
+
+    savePurchase = function () {
+      originalSavePurchase.call(this);
+      checkAndShowHelper();
+    };
+  }
 });
+
+// ---------- Reusable Swipe Delete Functionality ----------
+function addSwipeDeleteWithFeedback(element, item, dataType, deleteCallback) {
+  // Add swipe delete indicators
+  const deleteHint = document.createElement("div");
+  deleteHint.className = "swipe-hint";
+  deleteHint.innerHTML = `
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14zM10 11v6M14 11v6"/>
+    </svg>
+    <span>Delete</span>
+  `;
+  element.appendChild(deleteHint);
+
+  const deleteBg = document.createElement("div");
+  deleteBg.className = "swipe-delete-bg";
+  deleteBg.innerHTML = "Delete";
+  element.appendChild(deleteBg);
+
+  // Swipe-to-delete gesture handling
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let dy = 0;
+  let swiping = false;
+  let moved = false;
+
+  function resetTransform() {
+    element.style.transition = "transform 0.2s ease";
+    element.style.transform = "translateX(0)";
+    deleteHint.classList.remove("show");
+    deleteBg.classList.remove("show");
+    setTimeout(() => (element.style.transition = ""), 220);
+  }
+
+  element.addEventListener(
+    "touchstart",
+    (e) => {
+      if (!e.touches || e.touches.length === 0) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      dx = 0;
+      dy = 0;
+      swiping = false;
+      moved = false;
+      element.style.transition = "";
+    },
+    { passive: true },
+  );
+
+  element.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!e.touches || e.touches.length === 0) return;
+      dx = e.touches[0].clientX - startX;
+      dy = e.touches[0].clientY - startY;
+
+      if (Math.abs(dx) > Math.abs(dy) && dx < -10) {
+        swiping = true;
+      }
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+
+      if (swiping) {
+        e.preventDefault();
+        const limited = Math.max(dx, -120);
+        element.style.transform = `translateX(${limited}px)`;
+
+        // Show delete hint and background when swiping
+        if (dx < -30) {
+          deleteHint.classList.add("show");
+          deleteBg.classList.add("show");
+        } else {
+          deleteHint.classList.remove("show");
+          deleteBg.classList.remove("show");
+        }
+      }
+    },
+    { passive: false },
+  );
+
+  element.addEventListener("touchend", () => {
+    // Hide visual feedback
+    deleteHint.classList.remove("show");
+    deleteBg.classList.remove("show");
+
+    if (swiping && dx <= -80) {
+      hapticFeedback("medium");
+      const confirmMessage =
+        dataType === "transaction"
+          ? "Delete this transaction?"
+          : dataType === "expiry"
+            ? "Delete this item?"
+            : "Delete this item?";
+      if (confirm(confirmMessage)) {
+        hapticFeedback("heavy");
+        deleteCallback(item);
+        return;
+      }
+    }
+    resetTransform();
+  });
+
+  // Return functions to access internal state
+  return {
+    resetTransform,
+    getMoved: () => moved,
+  };
+}
 
 // ---------- Expiry Feature ----------
 function daysBetween(a, b) {
@@ -5076,75 +5235,21 @@ function renderExpiry() {
     row.appendChild(meta);
     row.appendChild(right);
 
-    // Swipe-to-delete gesture handling
-    let startX = 0;
-    let startY = 0;
-    let dx = 0;
-    let dy = 0;
-    let swiping = false;
-    let moved = false;
-
-    function resetTransform() {
-      row.style.transition = "transform 0.2s ease";
-      row.style.transform = "translateX(0)";
-      setTimeout(() => (row.style.transition = ""), 220);
-    }
-
-    row.addEventListener(
-      "touchstart",
-      (e) => {
-        if (!e.touches || e.touches.length === 0) return;
-        startX = e.touches[0].clientX;
-        startY = e.touches[0].clientY;
-        dx = 0;
-        dy = 0;
-        swiping = false;
-        moved = false;
-        row.style.transition = ""; // disable during drag
+    // Add swipe delete with visual feedback
+    const swipeHandlers = addSwipeDeleteWithFeedback(
+      row,
+      item,
+      "expiry",
+      (itemToDelete) => {
+        expiryData = expiryData.filter((x) => x.id !== itemToDelete.id);
+        saveExpiry();
+        renderExpiry();
       },
-      { passive: true },
     );
-
-    row.addEventListener(
-      "touchmove",
-      (e) => {
-        if (!e.touches || e.touches.length === 0) return;
-        dx = e.touches[0].clientX - startX;
-        dy = e.touches[0].clientY - startY;
-
-        // Only consider it a swipe if horizontal movement is dominant
-        if (Math.abs(dx) > Math.abs(dy) && dx < -10) {
-          swiping = true;
-        }
-        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
-
-        if (swiping) {
-          e.preventDefault(); // Prevent scrolling when swiping
-          const limited = Math.max(dx, -120);
-          row.style.transform = `translateX(${limited}px)`;
-        }
-        // If not swiping (vertical scroll), allow default behavior
-      },
-      { passive: false },
-    );
-
-    row.addEventListener("touchend", () => {
-      if (swiping && dx <= -80) {
-        hapticFeedback("medium");
-        if (confirm("Delete this item?")) {
-          hapticFeedback("heavy");
-          expiryData = expiryData.filter((x) => x.id !== item.id);
-          saveExpiry();
-          renderExpiry();
-          return; // element removed; do not animate back
-        }
-      }
-      resetTransform();
-    });
 
     // Click to edit (ignore if a swipe occurred)
     row.addEventListener("click", () => {
-      if (moved) return; // don't treat swipe as click
+      if (swipeHandlers.getMoved()) return; // don't treat swipe as click
       openExpiryModal({
         id: item.id,
         name: item.name,
