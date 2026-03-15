@@ -47,7 +47,7 @@ function unlockPremium() {
 function applyCode(code) {
   const normalized = (code || "").trim();
   const upper = normalized.toUpperCase();
-  const razorpayPaymentIdPattern = /^pay_[A-Za-z0-9]{14,20}$/;
+  const razorpayPaymentIdPattern = /^[A-Za-z0-9]{14,20}$/;
 
   if (!normalized) {
     alert("Enter your unlock code or Razorpay Payment ID.");
@@ -65,17 +65,12 @@ function applyCode(code) {
     return true;
   }
 
-  // Razorpay payment IDs look like: pay_ + 14-20 alphanumeric chars
+  // Razorpay payment IDs look like: 14-20 alphanumeric chars
   if (razorpayPaymentIdPattern.test(normalized)) {
     localStorage.setItem(PREMIUM_PAYMENT_ID_KEY, normalized);
     unlockPremium();
     alert("Premium activated from Razorpay payment ID.");
     return true;
-  }
-
-  if (normalized.startsWith("pay_")) {
-    alert("Invalid Razorpay Payment ID.");
-    return false;
   }
 
   alert("Invalid code/payment ID. Use your unlock code or a Razorpay ID.");
