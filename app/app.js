@@ -3,7 +3,7 @@
 
 // ---------- Monetization ----------
 const LIMITS = {
-  free_entries: 10,
+  free_entries: 15,
 };
 
 const FEATURES = {
