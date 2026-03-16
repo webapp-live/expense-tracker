@@ -115,17 +115,131 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 // ---------- Import / Export ----------
-const JSON_EXPORT_FORMAT = {
-  format: "json",
-  extension: "json",
-  mimeType: "application/json",
-};
-
-const REPORT_EXPORT_FORMAT = {
-  format: "csv",
+const BACKUP_EXPORT_FORMAT = {
+  format: "backup_csv",
   extension: "csv",
   mimeType: "text/csv;charset=utf-8",
 };
+
+const REPORT_EXPORT_FORMAT = {
+  format: "report_csv",
+  extension: "csv",
+  mimeType: "text/csv;charset=utf-8",
+};
+
+function getDefaultCategoryMap() {
+  return {
+    expense: [
+      "Groceries",
+      "Dining",
+      "Rent",
+      "Utilities",
+      "Transportation",
+      "Shopping",
+      "Healthcare",
+      "Entertainment",
+      "Other",
+    ],
+    income: ["Salary", "Business", "Other"],
+    investment: [
+      "Gold Investment",
+      "Land Investment",
+      "Property Investment",
+      "Emergency Fund",
+      "Mutual Fund",
+      "Chit Fund",
+      "LIC",
+      "Term Insurance",
+      "Other",
+    ],
+  };
+}
+
+function getStoredCategories() {
+  const savedCategories = localStorage.getItem("categories");
+  return savedCategories ? JSON.parse(savedCategories) : getDefaultCategoryMap();
+}
+
+function csvEscape(value) {
+  const str = String(value ?? "");
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function buildCsv(rows) {
+  return rows
+    .map((row) => row.map((value) => csvEscape(value)).join(","))
+    .join("\n");
+}
+
+function parseCSV(text) {
+  const rows = [];
+  let row = [];
+  let value = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    const next = text[i + 1];
+
+    if (char === '"') {
+      if (inQuotes && next === '"') {
+        value += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (char === "," && !inQuotes) {
+      row.push(value);
+      value = "";
+      continue;
+    }
+
+    if ((char === "\n" || char === "\r") && !inQuotes) {
+      if (char === "\r" && next === "\n") i += 1;
+      row.push(value);
+      rows.push(row);
+      row = [];
+      value = "";
+      continue;
+    }
+
+    value += char;
+  }
+
+  if (value.length > 0 || row.length > 0) {
+    row.push(value);
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+function getCsvRowValue(headerMap, row, columnName) {
+  const index = headerMap.get(columnName);
+  return index === undefined ? "" : String(row[index] ?? "").trim();
+}
+
+function normalizeCategoryImport(rawCategories) {
+  if (!rawCategories || typeof rawCategories !== "object") return null;
+
+  const defaults = getDefaultCategoryMap();
+  const normalized = {
+    expense: Array.isArray(rawCategories.expense)
+      ? rawCategories.expense.filter(Boolean)
+      : defaults.expense.slice(),
+    income: Array.isArray(rawCategories.income)
+      ? rawCategories.income.filter(Boolean)
+      : defaults.income.slice(),
+    investment: Array.isArray(rawCategories.investment)
+      ? rawCategories.investment.filter(Boolean)
+      : defaults.investment.slice(),
+  };
+
+  return normalized;
+}
 
 // ---------- Settings ----------
 function showSettingsOptions() {
@@ -1050,67 +1164,29 @@ document.addEventListener("click", (e) => {
 });
 
 function performExport(format) {
-  const featureKey = format.format === "csv" ? "csv_backup" : "export_data";
+  const featureKey =
+    format.format === "report_csv" ? "csv_backup" : "export_data";
   if (!canUseFeature(featureKey)) return;
 
   try {
     let content, filename, mimeType;
+    let successMessage;
 
-    if (format.format === "csv") {
+    if (format.format === "report_csv") {
       content = convertToCSV(data);
       filename = `expense-tracker-${new Date().toISOString().slice(0, 10)}.csv`;
       mimeType = "text/csv;charset=utf-8";
+      successMessage = `Exported ${data.length} transactions to ${filename}`;
     } else {
-      // JSON export
-      // Get categories from localStorage or use defaults
-      const savedCategories = localStorage.getItem("categories");
-      const categories = savedCategories
-        ? JSON.parse(savedCategories)
-        : {
-            expense: [
-              "Groceries",
-              "Dining",
-              "Rent",
-              "Utilities",
-              "Transportation",
-              "Shopping",
-              "Healthcare",
-              "Entertainment",
-              "Other",
-            ],
-            income: ["Salary", "Business", "Other"],
-            investment: [
-              "Gold Investment",
-              "Land Investment",
-              "Property Investment",
-              "Emergency Fund",
-              "Mutual Fund",
-              "Chit Fund",
-              "LIC",
-              "Term Insurance",
-              "Other",
-            ],
-          };
-
-      const payload = {
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        items: data,
+      const categories = getStoredCategories();
+      content = convertBackupToCSV({
+        transactions: data,
         expiries: expiryData,
-        shoppingList: purchaseData,
-        categories: categories,
+        purchases: purchaseData,
+        categories,
         currency: localStorage.getItem("currency") || "₹",
-        metadata: {
-          appName: "Expense Tracker",
-          description:
-            "Personal expense tracking data with categories, dates, amounts, expiries, shopping list, and custom categories",
-          fileType: format.mimeType,
-          encoding: "UTF-8",
-          createdWith: "Expense Tracker v1.0",
-        },
-      };
-      content = JSON.stringify(payload, null, 2);
-      filename = `expense-tracker-data-${new Date().toISOString().slice(0, 10)}-${new Date().toTimeString().slice(0, 5).replace(/:/g, "-")}.json`;
+      });
+      filename = `expense-tracker-backup-${new Date().toISOString().slice(0, 10)}-${new Date().toTimeString().slice(0, 5).replace(/:/g, "-")}.csv`;
       mimeType = format.mimeType;
 
       const totalItems = data.length + expiryData.length + purchaseData.length;
@@ -1118,9 +1194,7 @@ function performExport(format) {
         (sum, type) => sum + categories[type].length,
         0,
       );
-      alert(
-        `Exported ${totalItems} items (${data.length} expenses, ${expiryData.length} expiries, ${purchaseData.length} shopping items) and ${totalCategories} categories (${categories.expense.length} expense, ${categories.income.length} income, ${categories.investment.length} investment) to ${filename}`,
-      );
+      successMessage = `Exported ${totalItems} items (${data.length} expenses, ${expiryData.length} expiries, ${purchaseData.length} shopping items) and ${totalCategories} categories (${categories.expense.length} expense, ${categories.income.length} income, ${categories.investment.length} investment) to ${filename}`;
     }
 
     const blob = new Blob([content], { type: mimeType });
@@ -1136,7 +1210,7 @@ function performExport(format) {
     a.remove();
     URL.revokeObjectURL(url);
 
-    alert(`Exported ${data.length} items to ${filename}`);
+    alert(successMessage);
   } catch (err) {
     alert("Export failed");
   }
@@ -1144,10 +1218,6 @@ function performExport(format) {
 
 function convertToCSV(data) {
   const rows = Array.isArray(data) ? data : [];
-  const csvEscape = (value) => {
-    const str = String(value ?? "");
-    return `"${str.replace(/"/g, '""')}"`;
-  };
 
   const totalIncome = rows
     .filter((item) => item.type === "income")
@@ -1183,6 +1253,112 @@ function convertToCSV(data) {
   ];
 
   return [headers.join(","), ...transactionRows, ...summaryRows].join("\n");
+}
+
+function convertBackupToCSV({
+  transactions = [],
+  expiries = [],
+  purchases = [],
+  categories = getStoredCategories(),
+  currency = "₹",
+}) {
+  const exportedAt = new Date().toISOString();
+  const rows = [
+    [
+      "section",
+      "kind",
+      "id",
+      "type",
+      "amount",
+      "category",
+      "date",
+      "description",
+      "name",
+      "quantity",
+      "expiry",
+      "createdAt",
+      "value",
+    ],
+    ["metadata", "version", "", "", "", "", "", "", "", "", "", "", "1"],
+    ["metadata", "exportedAt", "", "", "", "", "", "", "", "", "", "", exportedAt],
+    ["metadata", "currency", "", "", "", "", "", "", "", "", "", "", currency],
+  ];
+
+  ["expense", "income", "investment"].forEach((type) => {
+    (categories[type] || []).forEach((category) => {
+      rows.push([
+        "category",
+        type,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        category,
+      ]);
+    });
+  });
+
+  transactions.forEach((item) => {
+    rows.push([
+      "transaction",
+      "",
+      item.id || "",
+      item.type || "expense",
+      Number(item.amount || 0).toFixed(2),
+      item.category || "",
+      item.date || "",
+      item.description || "",
+      "",
+      "",
+      "",
+      item.createdAt || "",
+      "",
+    ]);
+  });
+
+  expiries.forEach((item) => {
+    rows.push([
+      "expiry",
+      "",
+      item.id || "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      item.name || "",
+      item.quantity || 1,
+      item.expiry || "",
+      item.createdAt || "",
+      "",
+    ]);
+  });
+
+  purchases.forEach((item) => {
+    rows.push([
+      "purchase",
+      "",
+      item.id || "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      item.name || "",
+      "",
+      "",
+      item.createdAt || "",
+      "",
+    ]);
+  });
+
+  return buildCsv(rows);
 }
 
 // ---------- Purchase Feature ----------
@@ -1836,7 +2012,7 @@ function showUpgradeModal() {
             </div>
             <div class="premium-benefit-item">
               <span class="benefit-icon">📊</span>
-              <span class="benefit-text">Data export (JSON + CSV)</span>
+              <span class="benefit-text">Data export and CSV backup</span>
             </div>
           </div>
         </div>
@@ -2159,108 +2335,144 @@ function normalizeTx(raw) {
 }
 
 function exportData() {
-  if (!canUseFeature("export_data")) return;
-
-  try {
-    const payload = {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      items: data,
-      expiries: expiryData,
-      shoppingList: purchaseData,
-      metadata: {
-        appName: "Expense Tracker",
-        description:
-          "Personal expense tracking data with categories, dates, amounts, expiries, and shopping list",
-        fileType: "application/json",
-        encoding: "UTF-8",
-        createdWith: "Expense Tracker v1.0",
-      },
-    };
-
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json;charset=utf-8",
-    });
-
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-
-    // Create descriptive filename with date and time
-    const now = new Date();
-    const dateStr = now.toISOString().slice(0, 10); // YYYY-MM-DD format
-    const timeStr = now.toTimeString().slice(0, 5).replace(/:/g, "-"); // HH-MM-SS format
-
-    a.download = `expense-tracker-data-${dateStr}-${timeStr}.json`;
-    a.setAttribute("type", "application/json");
-    a.setAttribute("charset", "utf-8");
-
-    // Add additional attributes for better compatibility
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-
-    const totalItems = data.length + expiryData.length + purchaseData.length;
-    alert(
-      `Exported ${totalItems} items (${data.length} expenses, ${expiryData.length} expiries, ${purchaseData.length} shopping items) to ${a.download}`,
-    );
-  } catch (err) {
-    alert("Export failed");
-  }
+  performExport(BACKUP_EXPORT_FORMAT);
 }
 
 async function importFromFile(file) {
   const text = await file.text();
-  let json;
+  let cleaned = [];
+  let cleanedExpiries = [];
+  let cleanedShopping = [];
+  let importedCategories = null;
+  let importedCurrency = null;
+
   try {
-    json = JSON.parse(text);
-  } catch (e) {
-    throw new Error("Invalid JSON");
+    const rows = parseCSV(text).filter((row) =>
+      row.some((cell) => String(cell ?? "").trim() !== ""),
+    );
+    if (rows.length === 0) throw new Error("Empty CSV file");
+
+    const header = rows[0].map((cell) => String(cell ?? "").trim().toLowerCase());
+    const headerMap = new Map(header.map((name, index) => [name, index]));
+
+    if (headerMap.has("section")) {
+      const importedTransactions = [];
+      const importedExpiries = [];
+      const importedPurchases = [];
+      const categoryMap = { expense: [], income: [], investment: [] };
+
+      rows.slice(1).forEach((row) => {
+        const section = getCsvRowValue(headerMap, row, "section").toLowerCase();
+        const kind = getCsvRowValue(headerMap, row, "kind").toLowerCase();
+
+        if (section === "metadata") {
+          const value = getCsvRowValue(headerMap, row, "value");
+          if (kind === "currency") importedCurrency = value || null;
+          return;
+        }
+
+        if (section === "category") {
+          const value = getCsvRowValue(headerMap, row, "value");
+          if (categoryMap[kind] && value) categoryMap[kind].push(value);
+          return;
+        }
+
+        if (section === "transaction") {
+          importedTransactions.push(
+            normalizeTx({
+              id: getCsvRowValue(headerMap, row, "id") || uid(),
+              type: getCsvRowValue(headerMap, row, "type") || "expense",
+              amount: getCsvRowValue(headerMap, row, "amount"),
+              category: getCsvRowValue(headerMap, row, "category"),
+              date: getCsvRowValue(headerMap, row, "date"),
+              description: getCsvRowValue(headerMap, row, "description"),
+              createdAt: getCsvRowValue(headerMap, row, "createdat"),
+            }),
+          );
+          return;
+        }
+
+        if (section === "expiry") {
+          const name = getCsvRowValue(headerMap, row, "name");
+          const expiry = getCsvRowValue(headerMap, row, "expiry");
+          if (name && expiry) {
+            importedExpiries.push({
+              id: getCsvRowValue(headerMap, row, "id") || uid(),
+              name,
+              quantity: Number(getCsvRowValue(headerMap, row, "quantity")) || 1,
+              expiry,
+              createdAt:
+                Number(getCsvRowValue(headerMap, row, "createdat")) ||
+                Date.now(),
+            });
+          }
+          return;
+        }
+
+        if (section === "purchase") {
+          const name = getCsvRowValue(headerMap, row, "name");
+          if (name) {
+            importedPurchases.push({
+              id: getCsvRowValue(headerMap, row, "id") || uid(),
+              name,
+              createdAt:
+                Number(getCsvRowValue(headerMap, row, "createdat")) ||
+                Date.now(),
+            });
+          }
+        }
+      });
+
+      cleaned = importedTransactions.filter(Boolean);
+      cleanedExpiries = importedExpiries;
+      cleanedShopping = importedPurchases;
+      importedCategories = normalizeCategoryImport(categoryMap);
+    } else {
+      if (!headerMap.has("date") || !headerMap.has("amount")) {
+        throw new Error("Invalid CSV format");
+      }
+
+      cleaned = rows
+        .slice(1)
+        .map((row) => {
+          const dateValue = getCsvRowValue(headerMap, row, "date");
+          const categoryValue = getCsvRowValue(headerMap, row, "category");
+          const typeValue = getCsvRowValue(headerMap, row, "type").toLowerCase();
+          const firstCell = dateValue.toLowerCase();
+          if (!firstCell || firstCell === "summary" || firstCell === "metric") {
+            return null;
+          }
+          if (!dateValue || !categoryValue) return null;
+          if (
+            typeValue &&
+            !["expense", "income", "investment"].includes(typeValue)
+          ) {
+            return null;
+          }
+
+          const amountRaw = getCsvRowValue(headerMap, row, "amount");
+          const amount = Number(amountRaw);
+          if (!Number.isFinite(amount)) return null;
+
+          return normalizeTx({
+            id: getCsvRowValue(headerMap, row, "id") || uid(),
+            date: dateValue,
+            description: getCsvRowValue(headerMap, row, "description"),
+            category: categoryValue,
+            amount,
+            type: typeValue || "expense",
+            createdAt: getCsvRowValue(headerMap, row, "createdat") || Date.now(),
+          });
+        })
+        .filter(Boolean);
+    }
+  } catch (error) {
+    throw new Error("Invalid CSV");
   }
 
-  // Handle expenses (transactions) - support multiple field names for compatibility
-  const items = Array.isArray(json)
-    ? json
-    : json.items || json.transactions || json.expenses || null;
-  if (!items)
-    throw new Error(
-      "Invalid file format: expected an array or object with items/transactions/expenses array",
-    );
-  const cleaned = items.map(normalizeTx).filter(Boolean);
-  if (cleaned.length === 0) throw new Error("No valid transactions found");
-
-  // Handle expiries - support multiple field names
-  const importedExpiries =
-    json.expiries || json.expiry || json.expiryData || [];
-  const cleanedExpiries = importedExpiries
-    .filter((e) => e && e.name && e.expiry)
-    .map((e) => ({
-      id: e.id || uid(),
-      name: e.name,
-      quantity: e.quantity || 1,
-      expiry: e.expiry,
-      createdAt: e.createdAt || Date.now(),
-    }));
-
-  // Handle shopping list - support multiple field names
-  const importedShopping =
-    json.shoppingList ||
-    json.shopping ||
-    json.purchaseData ||
-    json.purchases ||
-    [];
-  const cleanedShopping = importedShopping
-    .filter((s) => s && s.name)
-    .map((s) => ({
-      id: s.id || uid(),
-      name: s.name,
-      createdAt: s.createdAt || Date.now(),
-    }));
-
-  // Handle categories - import if available
-  const importedCategories = json.categories || null;
-  const importedCurrency = json.currency || null;
+  if (cleaned.length === 0 && cleanedExpiries.length === 0 && cleanedShopping.length === 0) {
+    throw new Error("No valid items found");
+  }
 
   let categoryCount = 0;
   let categoryDetails = { expense: 0, income: 0, investment: 0 };
@@ -2324,31 +2536,7 @@ async function importFromFile(file) {
       const existingCategories = localStorage.getItem("categories");
       const currentCategories = existingCategories
         ? JSON.parse(existingCategories)
-        : {
-            expense: [
-              "Groceries",
-              "Dining",
-              "Rent",
-              "Utilities",
-              "Transportation",
-              "Shopping",
-              "Healthcare",
-              "Entertainment",
-              "Other",
-            ],
-            income: ["Salary", "Business", "Other"],
-            investment: [
-              "Gold Investment",
-              "Land Investment",
-              "Property Investment",
-              "Emergency Fund",
-              "Mutual Fund",
-              "Chit Fund",
-              "LIC",
-              "Term Insurance",
-              "Other",
-            ],
-          };
+        : getDefaultCategoryMap();
 
       // Merge categories from import
       ["expense", "income", "investment"].forEach((type) => {
@@ -3644,7 +3832,7 @@ if (themeToggle) {
 }
 if (exportOption) {
   exportOption.addEventListener("click", () => {
-    performExport(JSON_EXPORT_FORMAT);
+    performExport(BACKUP_EXPORT_FORMAT);
     closeMenu();
   });
 }
