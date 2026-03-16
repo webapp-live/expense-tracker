@@ -1263,99 +1263,83 @@ function convertBackupToCSV({
   currency = "₹",
 }) {
   const exportedAt = new Date().toISOString();
-  const rows = [
-    [
-      "section",
-      "kind",
-      "id",
-      "type",
-      "amount",
-      "category",
-      "date",
-      "description",
-      "name",
-      "quantity",
-      "expiry",
-      "createdAt",
-      "value",
-    ],
-    ["metadata", "version", "", "", "", "", "", "", "", "", "", "", "1"],
-    ["metadata", "exportedAt", "", "", "", "", "", "", "", "", "", "", exportedAt],
-    ["metadata", "currency", "", "", "", "", "", "", "", "", "", "", currency],
-  ];
+  const totalIncome = transactions
+    .filter((item) => item.type === "income")
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const totalExpenses = transactions
+    .filter((item) => item.type === "expense")
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const totalInvestments = transactions
+    .filter((item) => item.type === "investment")
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const netBalance = totalIncome - totalExpenses - totalInvestments;
 
-  ["expense", "income", "investment"].forEach((type) => {
-    (categories[type] || []).forEach((category) => {
-      rows.push([
-        "category",
-        type,
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        category,
-      ]);
-    });
-  });
+  const rows = [
+    ["EXPENSE TRACKER BACKUP REPORT"],
+    ["GENERATED AT", exportedAt],
+    ["CURRENCY", currency],
+    ["VERSION", "2"],
+    [],
+    ["SUMMARY"],
+    ["METRIC", "VALUE"],
+    ["TOTAL TRANSACTIONS", transactions.length],
+    ["TOTAL INCOME", totalIncome.toFixed(2)],
+    ["TOTAL EXPENSES", totalExpenses.toFixed(2)],
+    ["TOTAL INVESTMENTS", totalInvestments.toFixed(2)],
+    ["NET BALANCE", netBalance.toFixed(2)],
+    ["TOTAL EXPIRY ITEMS", expiries.length],
+    ["TOTAL SHOPPING ITEMS", purchases.length],
+    [],
+    ["TRANSACTIONS"],
+    ["DATE", "TYPE", "CATEGORY", "DESCRIPTION", "AMOUNT", "CREATED AT", "RECORD ID"],
+  ];
 
   transactions.forEach((item) => {
     rows.push([
-      "transaction",
-      "",
-      item.id || "",
-      item.type || "expense",
-      Number(item.amount || 0).toFixed(2),
-      item.category || "",
       item.date || "",
+      item.type || "expense",
+      item.category || "",
       item.description || "",
-      "",
-      "",
-      "",
+      Number(item.amount || 0).toFixed(2),
       item.createdAt || "",
-      "",
+      item.id || "",
     ]);
   });
 
+  rows.push([]);
+  rows.push(["EXPIRY ITEMS"]);
+  rows.push(["PRODUCT NAME", "QUANTITY", "EXPIRY DATE", "CREATED AT", "RECORD ID"]);
+
   expiries.forEach((item) => {
     rows.push([
-      "expiry",
-      "",
-      item.id || "",
-      "",
-      "",
-      "",
-      "",
-      "",
       item.name || "",
       item.quantity || 1,
       item.expiry || "",
       item.createdAt || "",
-      "",
+      item.id || "",
     ]);
   });
 
+  rows.push([]);
+  rows.push(["SHOPPING LIST"]);
+  rows.push(["PRODUCT NAME", "CREATED AT", "RECORD ID"]);
+
   purchases.forEach((item) => {
     rows.push([
-      "purchase",
-      "",
-      item.id || "",
-      "",
-      "",
-      "",
-      "",
-      "",
       item.name || "",
-      "",
-      "",
       item.createdAt || "",
-      "",
+      item.id || "",
     ]);
+  });
+
+  rows.push([]);
+  rows.push(["CATEGORIES"]);
+  rows.push(["TYPE", "CATEGORY"]);
+
+  ["expense", "income", "investment"].forEach((type) => {
+    (categories[type] || []).forEach((category) => {
+      rows.push([type, category]);
+    });
   });
 
   return buildCsv(rows);
@@ -2338,6 +2322,125 @@ function exportData() {
   performExport(BACKUP_EXPORT_FORMAT);
 }
 
+function parseNumericCsvValue(value) {
+  const normalized = String(value ?? "").replace(/[^0-9.-]/g, "");
+  const amount = Number(normalized);
+  return Number.isFinite(amount) ? amount : NaN;
+}
+
+function parseBackupReportCSV(rows) {
+  if (!rows.length) {
+    throw new Error("Empty CSV file");
+  }
+
+  const firstCell = String(rows[0][0] ?? "").trim().toLowerCase();
+  if (firstCell !== "expense tracker backup report") {
+    throw new Error("Not a backup report");
+  }
+
+  const importedTransactions = [];
+  const importedExpiries = [];
+  const importedPurchases = [];
+  const categoryMap = { expense: [], income: [], investment: [] };
+  let importedCurrency = null;
+  let section = "metadata";
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    const cells = row.map((cell) => String(cell ?? "").trim());
+    const first = cells[0] || "";
+
+    if (!cells.some(Boolean)) continue;
+    if (first === "Summary") {
+      section = "summary";
+      i += 1;
+      continue;
+    }
+    if (first === "Transactions") {
+      section = "transactions";
+      i += 1;
+      continue;
+    }
+    if (first === "Expiry Items") {
+      section = "expiries";
+      i += 1;
+      continue;
+    }
+    if (first === "Shopping List") {
+      section = "purchases";
+      i += 1;
+      continue;
+    }
+    if (first === "Categories") {
+      section = "categories";
+      i += 1;
+      continue;
+    }
+
+    if (section === "metadata") {
+      if (first.toLowerCase() === "currency") {
+        importedCurrency = cells[1] || null;
+      }
+      continue;
+    }
+
+    if (section === "transactions") {
+      const amount = parseNumericCsvValue(cells[4]);
+      if (!cells[0] || !cells[2] || !Number.isFinite(amount)) continue;
+      importedTransactions.push(
+        normalizeTx({
+          date: cells[0],
+          type: cells[1] || "expense",
+          category: cells[2],
+          description: cells[3] || "",
+          amount,
+          createdAt: cells[5] || Date.now(),
+          id: cells[6] || uid(),
+        }),
+      );
+      continue;
+    }
+
+    if (section === "expiries") {
+      if (!cells[0] || !cells[2]) continue;
+      importedExpiries.push({
+        name: cells[0],
+        quantity: Number(cells[1]) || 1,
+        expiry: cells[2],
+        createdAt: Number(cells[3]) || Date.now(),
+        id: cells[4] || uid(),
+      });
+      continue;
+    }
+
+    if (section === "purchases") {
+      if (!cells[0]) continue;
+      importedPurchases.push({
+        name: cells[0],
+        createdAt: Number(cells[1]) || Date.now(),
+        id: cells[2] || uid(),
+      });
+      continue;
+    }
+
+    if (section === "categories") {
+      const type = (cells[0] || "").toLowerCase();
+      const category = cells[1] || "";
+      if (categoryMap[type] && category) {
+        categoryMap[type].push(category);
+      }
+    }
+  }
+
+  return {
+    cleaned: importedTransactions.filter(Boolean),
+    cleanedExpiries: importedExpiries,
+    cleanedShopping: importedPurchases,
+    importedCategories: normalizeCategoryImport(categoryMap),
+    importedCurrency,
+  };
+}
+
 async function importFromFile(file) {
   const text = await file.text();
   let cleaned = [];
@@ -2352,119 +2455,132 @@ async function importFromFile(file) {
     );
     if (rows.length === 0) throw new Error("Empty CSV file");
 
-    const header = rows[0].map((cell) => String(cell ?? "").trim().toLowerCase());
-    const headerMap = new Map(header.map((name, index) => [name, index]));
-
-    if (headerMap.has("section")) {
-      const importedTransactions = [];
-      const importedExpiries = [];
-      const importedPurchases = [];
-      const categoryMap = { expense: [], income: [], investment: [] };
-
-      rows.slice(1).forEach((row) => {
-        const section = getCsvRowValue(headerMap, row, "section").toLowerCase();
-        const kind = getCsvRowValue(headerMap, row, "kind").toLowerCase();
-
-        if (section === "metadata") {
-          const value = getCsvRowValue(headerMap, row, "value");
-          if (kind === "currency") importedCurrency = value || null;
-          return;
-        }
-
-        if (section === "category") {
-          const value = getCsvRowValue(headerMap, row, "value");
-          if (categoryMap[kind] && value) categoryMap[kind].push(value);
-          return;
-        }
-
-        if (section === "transaction") {
-          importedTransactions.push(
-            normalizeTx({
-              id: getCsvRowValue(headerMap, row, "id") || uid(),
-              type: getCsvRowValue(headerMap, row, "type") || "expense",
-              amount: getCsvRowValue(headerMap, row, "amount"),
-              category: getCsvRowValue(headerMap, row, "category"),
-              date: getCsvRowValue(headerMap, row, "date"),
-              description: getCsvRowValue(headerMap, row, "description"),
-              createdAt: getCsvRowValue(headerMap, row, "createdat"),
-            }),
-          );
-          return;
-        }
-
-        if (section === "expiry") {
-          const name = getCsvRowValue(headerMap, row, "name");
-          const expiry = getCsvRowValue(headerMap, row, "expiry");
-          if (name && expiry) {
-            importedExpiries.push({
-              id: getCsvRowValue(headerMap, row, "id") || uid(),
-              name,
-              quantity: Number(getCsvRowValue(headerMap, row, "quantity")) || 1,
-              expiry,
-              createdAt:
-                Number(getCsvRowValue(headerMap, row, "createdat")) ||
-                Date.now(),
-            });
-          }
-          return;
-        }
-
-        if (section === "purchase") {
-          const name = getCsvRowValue(headerMap, row, "name");
-          if (name) {
-            importedPurchases.push({
-              id: getCsvRowValue(headerMap, row, "id") || uid(),
-              name,
-              createdAt:
-                Number(getCsvRowValue(headerMap, row, "createdat")) ||
-                Date.now(),
-            });
-          }
-        }
-      });
-
-      cleaned = importedTransactions.filter(Boolean);
-      cleanedExpiries = importedExpiries;
-      cleanedShopping = importedPurchases;
-      importedCategories = normalizeCategoryImport(categoryMap);
+    if (String(rows[0][0] ?? "").trim() === "Expense Tracker Backup Report") {
+      const parsedBackup = parseBackupReportCSV(rows);
+      cleaned = parsedBackup.cleaned;
+      cleanedExpiries = parsedBackup.cleanedExpiries;
+      cleanedShopping = parsedBackup.cleanedShopping;
+      importedCategories = parsedBackup.importedCategories;
+      importedCurrency = parsedBackup.importedCurrency;
     } else {
-      if (!headerMap.has("date") || !headerMap.has("amount")) {
-        throw new Error("Invalid CSV format");
+      const header = rows[0].map((cell) =>
+        String(cell ?? "").trim().toLowerCase(),
+      );
+      const headerMap = new Map(header.map((name, index) => [name, index]));
+
+      if (headerMap.has("section")) {
+        const importedTransactions = [];
+        const importedExpiries = [];
+        const importedPurchases = [];
+        const categoryMap = { expense: [], income: [], investment: [] };
+
+        rows.slice(1).forEach((row) => {
+          const section = getCsvRowValue(headerMap, row, "section").toLowerCase();
+          const kind = getCsvRowValue(headerMap, row, "kind").toLowerCase();
+
+          if (section === "metadata") {
+            const value = getCsvRowValue(headerMap, row, "value");
+            if (kind === "currency") importedCurrency = value || null;
+            return;
+          }
+
+          if (section === "category") {
+            const value = getCsvRowValue(headerMap, row, "value");
+            if (categoryMap[kind] && value) categoryMap[kind].push(value);
+            return;
+          }
+
+          if (section === "transaction") {
+            importedTransactions.push(
+              normalizeTx({
+                id: getCsvRowValue(headerMap, row, "id") || uid(),
+                type: getCsvRowValue(headerMap, row, "type") || "expense",
+                amount: getCsvRowValue(headerMap, row, "amount"),
+                category: getCsvRowValue(headerMap, row, "category"),
+                date: getCsvRowValue(headerMap, row, "date"),
+                description: getCsvRowValue(headerMap, row, "description"),
+                createdAt: getCsvRowValue(headerMap, row, "createdat"),
+              }),
+            );
+            return;
+          }
+
+          if (section === "expiry") {
+            const name = getCsvRowValue(headerMap, row, "name");
+            const expiry = getCsvRowValue(headerMap, row, "expiry");
+            if (name && expiry) {
+              importedExpiries.push({
+                id: getCsvRowValue(headerMap, row, "id") || uid(),
+                name,
+                quantity:
+                  Number(getCsvRowValue(headerMap, row, "quantity")) || 1,
+                expiry,
+                createdAt:
+                  Number(getCsvRowValue(headerMap, row, "createdat")) ||
+                  Date.now(),
+              });
+            }
+            return;
+          }
+
+          if (section === "purchase") {
+            const name = getCsvRowValue(headerMap, row, "name");
+            if (name) {
+              importedPurchases.push({
+                id: getCsvRowValue(headerMap, row, "id") || uid(),
+                name,
+                createdAt:
+                  Number(getCsvRowValue(headerMap, row, "createdat")) ||
+                  Date.now(),
+              });
+            }
+          }
+        });
+
+        cleaned = importedTransactions.filter(Boolean);
+        cleanedExpiries = importedExpiries;
+        cleanedShopping = importedPurchases;
+        importedCategories = normalizeCategoryImport(categoryMap);
+      } else {
+        if (!headerMap.has("date") || !headerMap.has("amount")) {
+          throw new Error("Invalid CSV format");
+        }
+
+        cleaned = rows
+          .slice(1)
+          .map((row) => {
+            const dateValue = getCsvRowValue(headerMap, row, "date");
+            const categoryValue = getCsvRowValue(headerMap, row, "category");
+            const typeValue = getCsvRowValue(headerMap, row, "type").toLowerCase();
+            const firstCell = dateValue.toLowerCase();
+            if (!firstCell || firstCell === "summary" || firstCell === "metric") {
+              return null;
+            }
+            if (!dateValue || !categoryValue) return null;
+            if (
+              typeValue &&
+              !["expense", "income", "investment"].includes(typeValue)
+            ) {
+              return null;
+            }
+
+            const amountRaw = getCsvRowValue(headerMap, row, "amount");
+            const amount = parseNumericCsvValue(amountRaw);
+            if (!Number.isFinite(amount)) return null;
+
+            return normalizeTx({
+              id: getCsvRowValue(headerMap, row, "id") || uid(),
+              date: dateValue,
+              description: getCsvRowValue(headerMap, row, "description"),
+              category: categoryValue,
+              amount,
+              type: typeValue || "expense",
+              createdAt:
+                getCsvRowValue(headerMap, row, "createdat") || Date.now(),
+            });
+          })
+          .filter(Boolean);
       }
-
-      cleaned = rows
-        .slice(1)
-        .map((row) => {
-          const dateValue = getCsvRowValue(headerMap, row, "date");
-          const categoryValue = getCsvRowValue(headerMap, row, "category");
-          const typeValue = getCsvRowValue(headerMap, row, "type").toLowerCase();
-          const firstCell = dateValue.toLowerCase();
-          if (!firstCell || firstCell === "summary" || firstCell === "metric") {
-            return null;
-          }
-          if (!dateValue || !categoryValue) return null;
-          if (
-            typeValue &&
-            !["expense", "income", "investment"].includes(typeValue)
-          ) {
-            return null;
-          }
-
-          const amountRaw = getCsvRowValue(headerMap, row, "amount");
-          const amount = Number(amountRaw);
-          if (!Number.isFinite(amount)) return null;
-
-          return normalizeTx({
-            id: getCsvRowValue(headerMap, row, "id") || uid(),
-            date: dateValue,
-            description: getCsvRowValue(headerMap, row, "description"),
-            category: categoryValue,
-            amount,
-            type: typeValue || "expense",
-            createdAt: getCsvRowValue(headerMap, row, "createdat") || Date.now(),
-          });
-        })
-        .filter(Boolean);
     }
   } catch (error) {
     throw new Error("Invalid CSV");
